@@ -381,3 +381,227 @@ export async function getMatchingImportaciones(): Promise<{
   }
 }
 
+export type PresentacionEstado = 'PREDETERMINADO' | 'INACTIVO';
+
+export interface PresentacionInventario {
+  id: number;
+  ITEM: string;
+  MEDIDA: string | null;
+  UNIDADES_POR_CAJA_PAQUETE: number;
+  ESTADO: PresentacionEstado;
+}
+
+// Datos de demostración para 'presentaciones_inventario' cuando Supabase no está configurado
+export const MOCK_PRESENTACIONES_INVENTARIO: PresentacionInventario[] = [
+  {
+    id: 1,
+    ITEM: 'CAMPANA INDUSTRIAL UFO LED',
+    MEDIDA: '150W',
+    UNIDADES_POR_CAJA_PAQUETE: 8,
+    ESTADO: 'PREDETERMINADO',
+  },
+  {
+    id: 2,
+    ITEM: 'CAMPANA INDUSTRIAL UFO LED',
+    MEDIDA: '150W',
+    UNIDADES_POR_CAJA_PAQUETE: 10,
+    ESTADO: 'INACTIVO',
+  },
+  {
+    id: 3,
+    ITEM: 'DOWNLIGHT LED REDONDO ADOSAR',
+    MEDIDA: '18W',
+    UNIDADES_POR_CAJA_PAQUETE: 20,
+    ESTADO: 'PREDETERMINADO',
+  },
+  {
+    id: 4,
+    ITEM: 'DOWNLIGHT LED REDONDO ADOSAR',
+    MEDIDA: '18W',
+    UNIDADES_POR_CAJA_PAQUETE: 40,
+    ESTADO: 'INACTIVO',
+  },
+  {
+    id: 5,
+    ITEM: 'DOWNLIGHT LED REDONDO ADOSAR',
+    MEDIDA: '18W',
+    UNIDADES_POR_CAJA_PAQUETE: 50,
+    ESTADO: 'INACTIVO',
+  },
+  {
+    id: 6,
+    ITEM: 'PANEL LED EMBUTIR',
+    MEDIDA: '60X60 48W',
+    UNIDADES_POR_CAJA_PAQUETE: 10,
+    ESTADO: 'PREDETERMINADO',
+  },
+  {
+    id: 7,
+    ITEM: 'REFLECTOR LED INDUSTRIAL',
+    MEDIDA: '200W IP66',
+    UNIDADES_POR_CAJA_PAQUETE: 10,
+    ESTADO: 'PREDETERMINADO',
+  },
+  {
+    id: 8,
+    ITEM: 'REFLECTOR LED INDUSTRIAL',
+    MEDIDA: '200W IP66',
+    UNIDADES_POR_CAJA_PAQUETE: 20,
+    ESTADO: 'INACTIVO',
+  },
+  {
+    id: 9,
+    ITEM: 'TUBO LED VIDRIO T8',
+    MEDIDA: '18W 120CM',
+    UNIDADES_POR_CAJA_PAQUETE: 25,
+    ESTADO: 'PREDETERMINADO',
+  },
+  {
+    id: 10,
+    ITEM: 'TUBO LED VIDRIO T8',
+    MEDIDA: '18W 120CM',
+    UNIDADES_POR_CAJA_PAQUETE: 50,
+    ESTADO: 'INACTIVO',
+  },
+  {
+    id: 11,
+    ITEM: 'TUBO LED VIDRIO T8',
+    MEDIDA: '18W 120CM',
+    UNIDADES_POR_CAJA_PAQUETE: 100,
+    ESTADO: 'INACTIVO',
+  },
+];
+
+/**
+ * Extrae todos los registros de la tabla maestra 'presentaciones_inventario' en Supabase,
+ * ordenados por ITEM ascendente, MEDIDA ascendente y UNIDADES_POR_CAJA_PAQUETE ascendente.
+ */
+export async function getPresentacionesInventario(): Promise<{
+  data: PresentacionInventario[];
+  isMock: boolean;
+  error: string | null;
+}> {
+  if (!isSupabaseConfigured || !supabase) {
+    return {
+      data: MOCK_PRESENTACIONES_INVENTARIO,
+      isMock: true,
+      error: null,
+    };
+  }
+
+  try {
+    const pageSize = 1000;
+    const allRows: Record<string, unknown>[] = [];
+    let from = 0;
+
+    while (true) {
+      const { data, error } = await supabase
+        .from('presentaciones_inventario')
+        .select('id, ITEM, MEDIDA, UNIDADES_POR_CAJA_PAQUETE, ESTADO')
+        .order('ITEM', { ascending: true })
+        .order('MEDIDA', { ascending: true })
+        .order('UNIDADES_POR_CAJA_PAQUETE', { ascending: true })
+        .range(from, from + pageSize - 1);
+
+      if (error) {
+        console.warn('Aviso al consultar Supabase (presentaciones_inventario):', error.message);
+        return {
+          data: [],
+          isMock: false,
+          error: error.message,
+        };
+      }
+
+      if (!data || data.length === 0) {
+        break;
+      }
+
+      allRows.push(...(data as Record<string, unknown>[]));
+
+      if (data.length < pageSize) {
+        break;
+      }
+
+      from += pageSize;
+    }
+
+    const parsedData: PresentacionInventario[] = allRows.map((row) => ({
+      id: Number(row.id ?? 0),
+      ITEM: String(row.ITEM ?? ''),
+      MEDIDA: row.MEDIDA === null || row.MEDIDA === undefined ? null : String(row.MEDIDA),
+      UNIDADES_POR_CAJA_PAQUETE: Number(row.UNIDADES_POR_CAJA_PAQUETE ?? 0),
+      ESTADO: (String(row.ESTADO ?? '').trim().toUpperCase() === 'PREDETERMINADO'
+        ? 'PREDETERMINADO'
+        : 'INACTIVO') as PresentacionEstado,
+    }));
+
+    return {
+      data: parsedData,
+      isMock: false,
+      error: null,
+    };
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : 'Error de conexión';
+    console.error('Error inesperado al consultar presentaciones_inventario:', err);
+    return {
+      data: [],
+      isMock: false,
+      error: errorMsg,
+    };
+  }
+}
+
+/**
+ * Actualiza la presentación predeterminada de un producto (ITEM + MEDIDA) en 'presentaciones_inventario':
+ * 1) Marca todas las filas con ese mismo ITEM y MEDIDA como 'INACTIVO'.
+ * 2) Marca la fila seleccionada por id como 'PREDETERMINADO'.
+ */
+export async function updatePresentacionPredeterminada(
+  selectedId: number,
+  item: string,
+  medida: string | null
+): Promise<{ success: boolean; error: string | null }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { success: true, error: null };
+  }
+
+  try {
+    // Paso a) Actualizar todas las filas del mismo ITEM y MEDIDA a INACTIVO
+    let deactivateQuery = supabase
+      .from('presentaciones_inventario')
+      .update({ ESTADO: 'INACTIVO' } as never)
+      .eq('ITEM', item);
+
+    if (medida === null) {
+      deactivateQuery = deactivateQuery.is('MEDIDA', null);
+    } else {
+      deactivateQuery = deactivateQuery.eq('MEDIDA', medida);
+    }
+
+    const { error: deactivateError } = await deactivateQuery;
+
+    if (deactivateError) {
+      console.error('Error al desactivar presentaciones previas:', deactivateError.message);
+      return { success: false, error: deactivateError.message };
+    }
+
+    // Paso b) Actualizar la fila seleccionada por su id a PREDETERMINADO
+    const { error: activateError } = await supabase
+      .from('presentaciones_inventario')
+      .update({ ESTADO: 'PREDETERMINADO' } as never)
+      .eq('id', selectedId);
+
+    if (activateError) {
+      console.error('Error al activar la presentación seleccionada:', activateError.message);
+      return { success: false, error: activateError.message };
+    }
+
+    return { success: true, error: null };
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : 'Error al actualizar presentación';
+    console.error('Error inesperado al actualizar presentaciones_inventario:', err);
+    return { success: false, error: errorMsg };
+  }
+}
+
+

@@ -4,8 +4,10 @@ import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import {
   getVentasConsolidadas,
   getMatchingImportaciones,
+  getPresentacionesInventario,
   VentaConsolidada,
   MatchingImportacion,
+  PresentacionInventario,
 } from '@/lib/supabase';
 import { Header } from '@/components/Header';
 import { OriginFilter, FilterOption } from '@/components/OriginFilter';
@@ -13,20 +15,24 @@ import { KpiCards } from '@/components/KpiCards';
 import { TopProductsChart } from '@/components/TopProductsChart';
 import { ProductSummaryTable } from '@/components/ProductSummaryTable';
 import { ReplenishmentTable } from '@/components/ReplenishmentTable';
+import { PresentationsConfig } from '@/components/PresentationsConfig';
 import { CredentialsNotice } from '@/components/CredentialsNotice';
-import { Zap, LayoutDashboard, Boxes } from 'lucide-react';
+import { Zap, LayoutDashboard, Boxes, SlidersHorizontal } from 'lucide-react';
 
-type DashboardTab = 'OVERVIEW' | 'REPLENISHMENT';
+type DashboardTab = 'OVERVIEW' | 'REPLENISHMENT' | 'PRESENTATIONS';
 
 export default function DashboardPage() {
   const [activeTab, setActiveTab] = useState<DashboardTab>('OVERVIEW');
   const [rawData, setRawData] = useState<VentaConsolidada[]>([]);
   const [matchingData, setMatchingData] = useState<MatchingImportacion[]>([]);
+  const [presentacionesData, setPresentacionesData] = useState<PresentacionInventario[]>([]);
   const [selectedFilter, setSelectedFilter] = useState<FilterOption>('ALL');
   const [isMock, setIsMock] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [matchingError, setMatchingError] = useState<string | null>(null);
+  const [presentacionesError, setPresentacionesError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [isLoadingPresentaciones, setIsLoadingPresentaciones] = useState(true);
 
   // Consulta a Supabase (dashboard_ventas_consolidadas y matching_importaciones) para refrescos
   const fetchData = useCallback(async () => {
@@ -47,6 +53,27 @@ export default function DashboardPage() {
       setIsLoading(false);
     }
   }, []);
+
+  // Consulta independiente de la tabla maestra permanente presentaciones_inventario
+  const fetchPresentaciones = useCallback(async () => {
+    setIsLoadingPresentaciones(true);
+    try {
+      const response = await getPresentacionesInventario();
+      setPresentacionesData(response.data);
+      setPresentacionesError(response.error);
+    } catch (err: unknown) {
+      setPresentacionesError(
+        err instanceof Error ? err.message : 'Error al obtener presentaciones de inventario'
+      );
+    } finally {
+      setIsLoadingPresentaciones(false);
+    }
+  }, []);
+
+  // Refresco general desde el botón Actualizar de la cabecera
+  const handleRefreshAll = useCallback(async () => {
+    await Promise.all([fetchData(), fetchPresentaciones()]);
+  }, [fetchData, fetchPresentaciones]);
 
   // Carga inicial asíncrona segura sin setState síncrono en el cuerpo del efecto
   useEffect(() => {
@@ -69,6 +96,23 @@ export default function DashboardPage() {
         }
       });
 
+    getPresentacionesInventario()
+      .then((response) => {
+        if (isMounted) {
+          setPresentacionesData(response.data);
+          setPresentacionesError(response.error);
+          setIsLoadingPresentaciones(false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (isMounted) {
+          setPresentacionesError(
+            err instanceof Error ? err.message : 'Error al obtener presentaciones de inventario'
+          );
+          setIsLoadingPresentaciones(false);
+        }
+      });
+
     return () => {
       isMounted = false;
     };
@@ -82,6 +126,15 @@ export default function DashboardPage() {
       local: rawData.filter((item) => item.origen === 'LOCAL').length,
     };
   }, [rawData]);
+
+  // Cantidad de productos agrupados (ITEM + MEDIDA) en presentaciones_inventario
+  const presentacionesGroupCount = useMemo(() => {
+    const keys = new Set<string>();
+    for (const row of presentacionesData) {
+      keys.add(`${row.ITEM}|||${row.MEDIDA ?? '__NULL__'}`);
+    }
+    return keys.size;
+  }, [presentacionesData]);
 
   // Datos reactivos según el filtro de origen seleccionado ('ALL', 'IMPORTADO', 'LOCAL')
   const filteredData = useMemo(() => {
@@ -98,7 +151,7 @@ export default function DashboardPage() {
     return undefined;
   }, [selectedFilter]);
 
-  // Limpieza total de estados tras vaciar las tablas
+  // Limpieza total de estados tras vaciar las tablas (NO toca presentaciones_inventario)
   const handleResetSuccess = useCallback(async () => {
     setRawData([]);
     setMatchingData([]);
@@ -115,8 +168,8 @@ export default function DashboardPage() {
       {/* Cabecera */}
       <Header
         isMock={isMock}
-        onRefresh={fetchData}
-        isLoading={isLoading}
+        onRefresh={handleRefreshAll}
+        isLoading={isLoading || isLoadingPresentaciones}
       />
 
       {/* Contenido Principal */}
@@ -177,6 +230,32 @@ export default function DashboardPage() {
               {matchingData.length}
             </span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('PRESENTATIONS')}
+            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-all duration-200 border ${
+              activeTab === 'PRESENTATIONS'
+                ? 'bg-emerald-600/20 text-white border-emerald-500/50 shadow-lg shadow-emerald-950/50'
+                : 'bg-slate-900/60 text-slate-400 border-slate-800 hover:text-slate-200 hover:bg-slate-800/70'
+            }`}
+          >
+            <SlidersHorizontal
+              className={`w-4 h-4 ${
+                activeTab === 'PRESENTATIONS' ? 'text-emerald-400' : 'text-slate-400'
+              }`}
+            />
+            <span>Configurar Presentaciones</span>
+            <span
+              className={`text-[11px] px-2 py-0.5 rounded-full font-mono ${
+                activeTab === 'PRESENTATIONS'
+                  ? 'bg-emerald-500/25 text-emerald-200'
+                  : 'bg-slate-800 text-slate-400'
+              }`}
+            >
+              {presentacionesGroupCount}
+            </span>
+          </button>
         </div>
 
         {activeTab === 'OVERVIEW' ? (
@@ -210,12 +289,20 @@ export default function DashboardPage() {
               isLoading={isLoading}
             />
           </>
-        ) : (
+        ) : activeTab === 'REPLENISHMENT' ? (
           /* Pestaña Reposición de Cajas / Paquetes conectada a matching_importaciones */
           <ReplenishmentTable
             data={matchingData}
             isLoading={isLoading}
             error={matchingError}
+          />
+        ) : (
+          /* Pestaña Configurar Presentaciones conectada a presentaciones_inventario */
+          <PresentationsConfig
+            data={presentacionesData}
+            onDataChange={setPresentacionesData}
+            isLoading={isLoadingPresentaciones}
+            error={presentacionesError}
           />
         )}
       </main>
@@ -229,7 +316,7 @@ export default function DashboardPage() {
             <span>— Inteligencia de Negocios y Analítica Comercial</span>
           </div>
           <p className="text-[11px] text-slate-500">
-            Vistas: dashboard_ventas_consolidadas &amp; matching_importaciones • Next.js App Router • Supabase
+            Vistas: dashboard_ventas_consolidadas, matching_importaciones &amp; presentaciones_inventario • Next.js App Router • Supabase
           </p>
         </div>
       </footer>
