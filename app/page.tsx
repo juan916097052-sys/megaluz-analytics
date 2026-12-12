@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import type { Session } from '@supabase/supabase-js';
 import {
+  supabase,
   getVentasConsolidadas,
   getMatchingImportaciones,
   getPresentacionesInventario,
@@ -17,12 +19,27 @@ import { ProductSummaryTable } from '@/components/ProductSummaryTable';
 import { ReplenishmentTable } from '@/components/ReplenishmentTable';
 import { PresentationsConfig } from '@/components/PresentationsConfig';
 import { CredentialsNotice } from '@/components/CredentialsNotice';
-import { Zap, LayoutDashboard, Boxes, SlidersHorizontal } from 'lucide-react';
+import { LoginScreen } from '@/components/LoginScreen';
+import { ErpScriptModal } from '@/components/ErpScriptModal';
+import {
+  Zap,
+  LayoutDashboard,
+  Boxes,
+  SlidersHorizontal,
+  Loader2,
+  Lightbulb,
+} from 'lucide-react';
 
 type DashboardTab = 'OVERVIEW' | 'REPLENISHMENT' | 'PRESENTATIONS';
 
-export default function DashboardPage() {
+interface AuthenticatedDashboardProps {
+  userEmail?: string | null;
+  onSignOut: () => Promise<void>;
+}
+
+function AuthenticatedDashboard({ userEmail, onSignOut }: AuthenticatedDashboardProps) {
   const [activeTab, setActiveTab] = useState<DashboardTab>('OVERVIEW');
+  const [isErpModalOpen, setIsErpModalOpen] = useState(false);
   const [rawData, setRawData] = useState<VentaConsolidada[]>([]);
   const [matchingData, setMatchingData] = useState<MatchingImportacion[]>([]);
   const [presentacionesData, setPresentacionesData] = useState<PresentacionInventario[]>([]);
@@ -170,6 +187,9 @@ export default function DashboardPage() {
         isMock={isMock}
         onRefresh={handleRefreshAll}
         isLoading={isLoading || isLoadingPresentaciones}
+        onOpenErpScript={() => setIsErpModalOpen(true)}
+        onSignOut={onSignOut}
+        userEmail={userEmail}
       />
 
       {/* Contenido Principal */}
@@ -307,6 +327,12 @@ export default function DashboardPage() {
         )}
       </main>
 
+      {/* Modal Guía "Script de Extracción ERP" (visible solo autenticado) */}
+      <ErpScriptModal
+        isOpen={isErpModalOpen}
+        onClose={() => setIsErpModalOpen(false)}
+      />
+
       {/* Pie de Página Corporativo */}
       <footer className="border-t border-slate-800/80 bg-slate-950/80 py-6 px-6 text-center text-xs text-slate-500 mt-12">
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3">
@@ -321,5 +347,75 @@ export default function DashboardPage() {
         </div>
       </footer>
     </div>
+  );
+}
+
+export default function DashboardPage() {
+  const [session, setSession] = useState<Session | null>(null);
+  const [isAuthChecking, setIsAuthChecking] = useState(() => Boolean(supabase));
+
+  useEffect(() => {
+    if (!supabase) return;
+
+    let isMounted = true;
+
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (isMounted) {
+          setSession(data.session ?? null);
+          setIsAuthChecking(false);
+        }
+      })
+      .catch(() => {
+        if (isMounted) {
+          setSession(null);
+          setIsAuthChecking(false);
+        }
+      });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (isMounted) {
+        setSession(nextSession);
+        setIsAuthChecking(false);
+      }
+    });
+
+    return () => {
+      isMounted = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    if (!supabase) return;
+    await supabase.auth.signOut();
+  }, []);
+
+  if (isAuthChecking) {
+    return (
+      <div className="min-h-screen bg-[#070d19] text-slate-100 flex flex-col items-center justify-center gap-4 p-4">
+        <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-600 via-indigo-600 to-cyan-500 flex items-center justify-center shadow-lg shadow-blue-600/25 ring-1 ring-white/20">
+          <Lightbulb className="w-6 h-6 text-amber-300" />
+        </div>
+        <div className="flex items-center gap-2.5 text-sm text-slate-300">
+          <Loader2 className="w-4 h-4 text-cyan-400 animate-spin" />
+          <span>Verificando sesión...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!session) {
+    return <LoginScreen />;
+  }
+
+  return (
+    <AuthenticatedDashboard
+      userEmail={session.user?.email}
+      onSignOut={handleSignOut}
+    />
   );
 }

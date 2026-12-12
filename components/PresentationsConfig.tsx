@@ -14,10 +14,15 @@ import {
   AlertTriangle,
   X,
   Database,
+  Plus,
+  PackagePlus,
 } from 'lucide-react';
 import {
   PresentacionInventario,
+  PresentacionEstado,
   updatePresentacionPredeterminada,
+  deactivatePresentacionById,
+  createPresentacionInventario,
 } from '@/lib/supabase';
 import { formatNumber } from '@/lib/formatters';
 
@@ -47,6 +52,21 @@ export const PresentationsConfig: React.FC<PresentationsConfigProps> = ({
   const [activeFilter, setActiveFilter] = useState<PresentationFilter>('ALL');
   const [currentPage, setCurrentPage] = useState(1);
   const [updatingGroups, setUpdatingGroups] = useState<Record<string, number>>({});
+
+  // Estado para agregar presentación inline a una fila existente
+  const [inlineAddGroupKey, setInlineAddGroupKey] = useState<string | null>(null);
+  const [inlineUnits, setInlineUnits] = useState('');
+  const [inlineError, setInlineError] = useState<string | null>(null);
+  const [isSavingInline, setIsSavingInline] = useState(false);
+
+  // Estado para formulario/modal "+ Nuevo Producto"
+  const [isNewModalOpen, setIsNewModalOpen] = useState(false);
+  const [modalItem, setModalItem] = useState('');
+  const [modalMedida, setModalMedida] = useState('');
+  const [modalUnits, setModalUnits] = useState('');
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [isSavingModal, setIsSavingModal] = useState(false);
+
   const [toast, setToast] = useState<{
     type: 'success' | 'error';
     title: string;
@@ -102,6 +122,30 @@ export const PresentationsConfig: React.FC<PresentationsConfigProps> = ({
     return groups;
   }, [data]);
 
+  // Detección si el producto del formulario ya existe para evitar duplicados de cantidad
+  const modalNormalizedItem = modalItem.trim().toUpperCase();
+  const modalTrimmedMedida = modalMedida.trim();
+
+  const matchingExistingGroup = useMemo(() => {
+    if (!modalNormalizedItem) return null;
+    const isBlankMedida =
+      modalTrimmedMedida === '' || modalTrimmedMedida.toUpperCase() === 'SIN MEDIDA';
+
+    return (
+      groupedProducts.find((g) => {
+        if (g.item.trim().toUpperCase() !== modalNormalizedItem) return false;
+        if (isBlankMedida) {
+          return (
+            g.medida === null ||
+            g.medida.trim() === '' ||
+            g.medida.trim().toUpperCase() === 'SIN MEDIDA'
+          );
+        }
+        return (g.medida ?? '').trim().toUpperCase() === modalTrimmedMedida.toUpperCase();
+      }) ?? null
+    );
+  }, [groupedProducts, modalNormalizedItem, modalTrimmedMedida]);
+
   // Conteos para filtros rápidos
   const filterCounts = useMemo(() => {
     let multi = 0;
@@ -154,23 +198,81 @@ export const PresentationsConfig: React.FC<PresentationsConfigProps> = ({
     return filteredGroups.slice(startIndex, startIndex + itemsPerPage);
   }, [filteredGroups, safeCurrentPage, itemsPerPage]);
 
-  // Manejo del cambio de presentación predeterminada en Supabase y estado local
-  const handleSelectPresentation = async (
+  // Helper para insertar la nueva fila en el estado local respetando PREDETERMINADO
+  const applyCreatedRowToState = (created: PresentacionInventario) => {
+    onDataChange((prev) => {
+      const updated =
+        created.ESTADO === 'PREDETERMINADO'
+          ? prev.map((row) =>
+              row.ITEM === created.ITEM && row.MEDIDA === created.MEDIDA
+                ? { ...row, ESTADO: 'INACTIVO' as PresentacionEstado }
+                : row
+            )
+          : prev;
+      return [...updated, created];
+    });
+  };
+
+  // Toggle directo (activar / desactivar) al hacer clic en un pill
+  const handleTogglePresentation = async (
     group: ProductPresentationGroup,
     selected: PresentacionInventario
   ) => {
-    if (selected.ESTADO === 'PREDETERMINADO') return;
     if (updatingGroups[group.key] !== undefined) return;
 
-    // Guardar estados previos del grupo para rollback seguro en caso de error
-    const previousStates = new Map<number, PresentacionInventario['ESTADO']>();
+    const previousStates = new Map<number, PresentacionEstado>();
     for (const opt of group.options) {
       previousStates.set(opt.id, opt.ESTADO);
     }
 
+    const wasDefault = selected.ESTADO === 'PREDETERMINADO';
     setUpdatingGroups((prev) => ({ ...prev, [group.key]: selected.id }));
 
-    // Actualización optimista inmediata del estado local
+    if (wasDefault) {
+      // Actualización optimista inmediata: pasar a INACTIVO
+      onDataChange((prev) =>
+        prev.map((row) =>
+          row.id === selected.id ? { ...row, ESTADO: 'INACTIVO' } : row
+        )
+      );
+
+      const result = await deactivatePresentacionById(selected.id);
+
+      setUpdatingGroups((prev) => {
+        const next = { ...prev };
+        delete next[group.key];
+        return next;
+      });
+
+      if (!result.success) {
+        // Revertir si falla Supabase
+        onDataChange((prev) =>
+          prev.map((row) => {
+            if (row.id === selected.id) {
+              return { ...row, ESTADO: 'PREDETERMINADO' };
+            }
+            return row;
+          })
+        );
+        showToast(
+          'error',
+          'No se pudo desactivar la presentación',
+          result.error || 'Verifica los permisos de actualización en Supabase.'
+        );
+        return;
+      }
+
+      showToast(
+        'success',
+        'Presentación desactivada',
+        `${group.item}${group.medida ? ` (${group.medida})` : ''} • ${formatNumber(
+          selected.UNIDADES_POR_CAJA_PAQUETE
+        )} uds marcada como inactiva`
+      );
+      return;
+    }
+
+    // Si estaba INACTIVO: poner las demás de ese ITEM + MEDIDA en INACTIVO y esta en PREDETERMINADO
     onDataChange((prev) =>
       prev.map((row) => {
         if (row.ITEM === group.item && row.MEDIDA === group.medida) {
@@ -196,7 +298,6 @@ export const PresentationsConfig: React.FC<PresentationsConfigProps> = ({
     });
 
     if (!result.success) {
-      // Revertir únicamente el grupo afectado si falla Supabase
       onDataChange((prev) =>
         prev.map((row) => {
           if (row.ITEM === group.item && row.MEDIDA === group.medida) {
@@ -220,6 +321,153 @@ export const PresentationsConfig: React.FC<PresentationsConfigProps> = ({
       `${group.item}${group.medida ? ` (${group.medida})` : ''} → ${formatNumber(
         selected.UNIDADES_POR_CAJA_PAQUETE
       )} uds`
+    );
+  };
+
+  // Abrir/cerrar editor inline para agregar presentación en una fila
+  const openInlineAdd = (groupKey: string) => {
+    setInlineAddGroupKey(groupKey);
+    setInlineUnits('');
+    setInlineError(null);
+  };
+
+  const closeInlineAdd = () => {
+    if (isSavingInline) return;
+    setInlineAddGroupKey(null);
+    setInlineUnits('');
+    setInlineError(null);
+  };
+
+  // Guardar nueva presentación inline con ESTADO = 'INACTIVO'
+  const handleSaveInlineAdd = async (group: ProductPresentationGroup) => {
+    const trimmed = inlineUnits.trim();
+    const parsed = Number(trimmed);
+
+    if (!trimmed || !Number.isInteger(parsed) || parsed <= 0) {
+      setInlineError('Ingresa un número entero mayor a 0.');
+      return;
+    }
+
+    const alreadyExists = group.options.some(
+      (opt) => opt.UNIDADES_POR_CAJA_PAQUETE === parsed
+    );
+    if (alreadyExists) {
+      setInlineError(`Ya existe una presentación de ${formatNumber(parsed)} uds.`);
+      return;
+    }
+
+    setInlineError(null);
+    setIsSavingInline(true);
+
+    const result = await createPresentacionInventario({
+      ITEM: group.item,
+      MEDIDA: group.medida,
+      UNIDADES_POR_CAJA_PAQUETE: parsed,
+      ESTADO: 'INACTIVO',
+    });
+
+    setIsSavingInline(false);
+
+    if (result.error || !result.data) {
+      setInlineError(result.error || 'No se pudo guardar la nueva presentación.');
+      return;
+    }
+
+    applyCreatedRowToState(result.data);
+    setInlineAddGroupKey(null);
+    setInlineUnits('');
+    setInlineError(null);
+
+    showToast(
+      'success',
+      'Presentación agregada',
+      `${group.item}${group.medida ? ` (${group.medida})` : ''} + ${formatNumber(
+        parsed
+      )} uds (lista para activar)`
+    );
+  };
+
+  // Abrir/cerrar modal "+ Nuevo Producto"
+  const openNewProductModal = () => {
+    setModalItem('');
+    setModalMedida('');
+    setModalUnits('');
+    setModalError(null);
+    setIsNewModalOpen(true);
+  };
+
+  const closeNewProductModal = () => {
+    if (isSavingModal) return;
+    setIsNewModalOpen(false);
+    setModalError(null);
+  };
+
+  // Guardar nuevo producto con ESTADO = 'PREDETERMINADO'
+  const handleSaveNewProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+
+    if (!modalNormalizedItem) {
+      setModalError('El nombre del producto (ITEM) es obligatorio.');
+      return;
+    }
+
+    const trimmedUnits = modalUnits.trim();
+    const parsedUnits = Number(trimmedUnits);
+    if (!trimmedUnits || !Number.isInteger(parsedUnits) || parsedUnits <= 0) {
+      setModalError('Las unidades por caja/paquete deben ser un número entero mayor a 0.');
+      return;
+    }
+
+    const targetMedida: string | null = matchingExistingGroup
+      ? matchingExistingGroup.medida
+      : modalTrimmedMedida === ''
+        ? 'SIN MEDIDA'
+        : modalTrimmedMedida;
+
+    if (matchingExistingGroup) {
+      const duplicate = matchingExistingGroup.options.some(
+        (opt) => opt.UNIDADES_POR_CAJA_PAQUETE === parsedUnits
+      );
+      if (duplicate) {
+        setModalError(
+          `El producto "${modalNormalizedItem}"${
+            targetMedida ? ` (${targetMedida})` : ''
+          } ya tiene registrada una presentación de ${formatNumber(parsedUnits)} uds.`
+        );
+        return;
+      }
+    }
+
+    setModalError(null);
+    setIsSavingModal(true);
+
+    const result = await createPresentacionInventario({
+      ITEM: modalNormalizedItem,
+      MEDIDA: targetMedida,
+      UNIDADES_POR_CAJA_PAQUETE: parsedUnits,
+      ESTADO: 'PREDETERMINADO',
+    });
+
+    setIsSavingModal(false);
+
+    if (result.error || !result.data) {
+      setModalError(result.error || 'No se pudo insertar el registro en Supabase.');
+      return;
+    }
+
+    applyCreatedRowToState(result.data);
+    setIsNewModalOpen(false);
+    setModalItem('');
+    setModalMedida('');
+    setModalUnits('');
+    setModalError(null);
+
+    showToast(
+      'success',
+      'Producto registrado correctamente',
+      `${result.data.ITEM}${result.data.MEDIDA ? ` (${result.data.MEDIDA})` : ''} → ${formatNumber(
+        result.data.UNIDADES_POR_CAJA_PAQUETE
+      )} uds (Predeterminada)`
     );
   };
 
@@ -352,7 +600,7 @@ export const PresentationsConfig: React.FC<PresentationsConfigProps> = ({
 
       {/* Contenedor principal de configuración */}
       <div className="rounded-2xl bg-slate-900 border border-slate-800 shadow-xl shadow-black/40 overflow-hidden">
-        {/* Cabecera, buscador y filtros rápidos */}
+        {/* Cabecera, buscador, botón Nuevo Producto y filtros rápidos */}
         <div className="p-6 border-b border-slate-800 space-y-4">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="flex items-center gap-3">
@@ -369,24 +617,35 @@ export const PresentationsConfig: React.FC<PresentationsConfigProps> = ({
                 <p className="text-xs text-slate-400 mt-0.5">
                   Tabla maestra permanente{' '}
                   <span className="text-slate-300 font-mono">presentaciones_inventario</span>{' '}
-                  • Haz clic en una presentación para definirla como predeterminada
+                  • Haz clic en un pill para activar o desactivar su presentación
                 </p>
               </div>
             </div>
 
-            {/* Buscador en tiempo real */}
-            <div className="relative w-full lg:w-80">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchTerm}
-                onChange={(e) => {
-                  setSearchTerm(e.target.value);
-                  setCurrentPage(1);
-                }}
-                placeholder="Buscar por nombre o medida..."
-                className="w-full bg-slate-950/80 border border-slate-700/80 focus:border-emerald-500 rounded-xl pl-9 pr-4 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none transition shadow-inner"
-              />
+            {/* Buscador + Botón "+ Nuevo Producto" */}
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full lg:w-auto">
+              <div className="relative flex-1 sm:w-72">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(e) => {
+                    setSearchTerm(e.target.value);
+                    setCurrentPage(1);
+                  }}
+                  placeholder="Buscar por nombre o medida..."
+                  className="w-full bg-slate-950/80 border border-slate-700/80 focus:border-emerald-500 rounded-xl pl-9 pr-4 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none transition shadow-inner"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={openNewProductModal}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold tracking-wide text-white bg-gradient-to-r from-emerald-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 active:scale-[0.98] border border-emerald-400/40 shadow-lg shadow-emerald-950/40 transition whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Nuevo Producto</span>
+              </button>
             </div>
           </div>
 
@@ -449,6 +708,7 @@ export const PresentationsConfig: React.FC<PresentationsConfigProps> = ({
                 paginatedGroups.map((group) => {
                   const updatingOptionId = updatingGroups[group.key];
                   const isGroupUpdating = updatingOptionId !== undefined;
+                  const isAddingInline = inlineAddGroupKey === group.key;
 
                   return (
                     <tr
@@ -479,41 +739,118 @@ export const PresentationsConfig: React.FC<PresentationsConfigProps> = ({
                       </td>
 
                       <td className="py-4 px-6 align-middle">
-                        <div className="flex flex-wrap items-center gap-2">
-                          {group.options.map((option) => {
-                            const isDefault = option.ESTADO === 'PREDETERMINADO';
-                            const isThisUpdating = updatingOptionId === option.id;
+                        <div className="space-y-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {group.options.map((option) => {
+                              const isDefault = option.ESTADO === 'PREDETERMINADO';
+                              const isThisUpdating = updatingOptionId === option.id;
 
-                            return (
+                              return (
+                                <button
+                                  key={option.id}
+                                  type="button"
+                                  disabled={isGroupUpdating}
+                                  onClick={() => handleTogglePresentation(group, option)}
+                                  title={
+                                    isDefault
+                                      ? 'Clic para desactivar esta presentación (pasar a INACTIVO)'
+                                      : `Clic para definir ${option.UNIDADES_POR_CAJA_PAQUETE} uds como predeterminada`
+                                  }
+                                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-mono font-semibold border transition-all duration-200 select-none cursor-pointer active:scale-95 ${
+                                    isDefault
+                                      ? 'bg-gradient-to-r from-emerald-600/25 to-cyan-600/25 text-emerald-200 border-emerald-400/60 hover:border-emerald-300 hover:from-emerald-600/35 hover:to-cyan-600/35 shadow-md shadow-emerald-950/60 ring-1 ring-emerald-400/30'
+                                      : 'bg-slate-950/90 text-slate-300 border-slate-700/80 hover:border-cyan-500/70 hover:bg-slate-800 hover:text-white'
+                                  } ${
+                                    isGroupUpdating && !isThisUpdating
+                                      ? 'opacity-50 cursor-not-allowed'
+                                      : ''
+                                  }`}
+                                >
+                                  {isThisUpdating ? (
+                                    <Loader2 className="w-3.5 h-3.5 text-cyan-400 animate-spin" />
+                                  ) : isDefault ? (
+                                    <Check className="w-3.5 h-3.5 text-emerald-400 stroke-[2.75]" />
+                                  ) : null}
+                                  <span>{formatNumber(option.UNIDADES_POR_CAJA_PAQUETE)} uds</span>
+                                </button>
+                              );
+                            })}
+
+                            {/* Botón discreto "+ Agregar" al final de los pills */}
+                            {!isAddingInline && (
                               <button
-                                key={option.id}
                                 type="button"
                                 disabled={isGroupUpdating}
-                                onClick={() => handleSelectPresentation(group, option)}
-                                title={
-                                  isDefault
-                                    ? 'Presentación predeterminada actual'
-                                    : `Cambiar presentación predeterminada a ${option.UNIDADES_POR_CAJA_PAQUETE} uds`
-                                }
-                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-mono font-semibold border transition-all duration-200 select-none ${
-                                  isDefault
-                                    ? 'bg-gradient-to-r from-emerald-600/25 to-cyan-600/25 text-emerald-200 border-emerald-400/60 shadow-md shadow-emerald-950/60 ring-1 ring-emerald-400/30 cursor-default'
-                                    : 'bg-slate-950/90 text-slate-300 border-slate-700/80 hover:border-cyan-500/70 hover:bg-slate-800 hover:text-white active:scale-95 cursor-pointer'
-                                } ${
-                                  isGroupUpdating && !isThisUpdating
-                                    ? 'opacity-50 cursor-not-allowed'
-                                    : ''
-                                }`}
+                                onClick={() => openInlineAdd(group.key)}
+                                title={`Agregar nueva presentación a ${group.item}`}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-[11px] font-medium border border-dashed border-slate-700 bg-slate-950/40 text-slate-400 hover:text-cyan-300 hover:border-cyan-500/70 hover:bg-cyan-950/30 transition disabled:opacity-40"
                               >
-                                {isThisUpdating ? (
-                                  <Loader2 className="w-3.5 h-3.5 text-cyan-400 animate-spin" />
-                                ) : isDefault ? (
-                                  <Check className="w-3.5 h-3.5 text-emerald-400 stroke-[2.75]" />
-                                ) : null}
-                                <span>{formatNumber(option.UNIDADES_POR_CAJA_PAQUETE)} uds</span>
+                                <Plus className="w-3 h-3" />
+                                <span>Agregar</span>
                               </button>
-                            );
-                          })}
+                            )}
+                          </div>
+
+                          {/* Input numérico inline compacto con botones ✓ y ✕ */}
+                          {isAddingInline && (
+                            <div className="space-y-1.5">
+                              <div className="inline-flex items-center gap-1.5 p-1.5 rounded-xl bg-slate-950/90 border border-cyan-500/40 shadow-lg">
+                                <input
+                                  type="number"
+                                  min={1}
+                                  step={1}
+                                  autoFocus
+                                  value={inlineUnits}
+                                  disabled={isSavingInline}
+                                  onChange={(e) => {
+                                    setInlineUnits(e.target.value);
+                                    if (inlineError) setInlineError(null);
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      handleSaveInlineAdd(group);
+                                    } else if (e.key === 'Escape') {
+                                      closeInlineAdd();
+                                    }
+                                  }}
+                                  placeholder="Uds (ej. 50)"
+                                  className="w-28 bg-slate-900 border border-slate-700 focus:border-cyan-500 rounded-lg px-2.5 py-1 text-xs font-mono text-white placeholder-slate-500 focus:outline-none"
+                                />
+
+                                <button
+                                  type="button"
+                                  disabled={isSavingInline}
+                                  onClick={() => handleSaveInlineAdd(group)}
+                                  title="Confirmar"
+                                  className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white border border-emerald-400/50 transition disabled:opacity-50"
+                                >
+                                  {isSavingInline ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Check className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+
+                                <button
+                                  type="button"
+                                  disabled={isSavingInline}
+                                  onClick={closeInlineAdd}
+                                  title="Cancelar"
+                                  className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition disabled:opacity-50"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+
+                              {inlineError && (
+                                <p className="text-[11px] text-rose-400 flex items-center gap-1.5">
+                                  <AlertCircle className="w-3.5 h-3.5 flex-shrink-0" />
+                                  <span>{inlineError}</span>
+                                </p>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -551,6 +888,140 @@ export const PresentationsConfig: React.FC<PresentationsConfigProps> = ({
           </div>
         )}
       </div>
+
+      {/* Modal breve "+ Nuevo Producto" */}
+      {isNewModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
+        >
+          <div className="relative w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-2xl shadow-black/80 space-y-5">
+            {/* Cabecera del Modal */}
+            <div className="flex items-start justify-between gap-4 border-b border-slate-800 pb-4">
+              <div className="flex items-start gap-3">
+                <div className="p-2.5 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                  <PackagePlus className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-white tracking-tight">
+                    Nuevo Producto
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Registrar producto con presentación inicial{' '}
+                    <span className="text-emerald-300 font-semibold">PREDETERMINADO</span>
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={closeNewProductModal}
+                disabled={isSavingModal}
+                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition disabled:opacity-50"
+                title="Cerrar"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Formulario breve */}
+            <form onSubmit={handleSaveNewProduct} className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-300">
+                  ITEM <span className="text-rose-400">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  value={modalItem}
+                  disabled={isSavingModal}
+                  onChange={(e) => {
+                    setModalItem(e.target.value.toUpperCase());
+                    if (modalError) setModalError(null);
+                  }}
+                  placeholder="Ej. REFLECTOR LED INDUSTRIAL"
+                  className="w-full bg-slate-950/90 border border-slate-700/80 focus:border-emerald-500 rounded-xl px-3.5 py-2.5 text-xs font-mono text-white placeholder-slate-500 focus:outline-none transition uppercase"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-300">
+                  MEDIDA <span className="text-slate-500 font-normal">(opcional)</span>
+                </label>
+                <input
+                  type="text"
+                  value={modalMedida}
+                  disabled={isSavingModal}
+                  onChange={(e) => {
+                    setModalMedida(e.target.value);
+                    if (modalError) setModalError(null);
+                  }}
+                  placeholder='Ej. 1/2", 2", 200W (vacío = SIN MEDIDA)'
+                  className="w-full bg-slate-950/90 border border-slate-700/80 focus:border-emerald-500 rounded-xl px-3.5 py-2.5 text-xs font-mono text-white placeholder-slate-500 focus:outline-none transition"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-300">
+                  UNIDADES POR CAJA / PAQUETE <span className="text-rose-400">*</span>
+                </label>
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  step={1}
+                  value={modalUnits}
+                  disabled={isSavingModal}
+                  onChange={(e) => {
+                    setModalUnits(e.target.value);
+                    if (modalError) setModalError(null);
+                  }}
+                  placeholder="Ej. 20"
+                  className="w-full bg-slate-950/90 border border-slate-700/80 focus:border-emerald-500 rounded-xl px-3.5 py-2.5 text-xs font-mono text-white placeholder-slate-500 focus:outline-none transition"
+                />
+              </div>
+
+              {modalError && (
+                <div className="rounded-xl border border-rose-500/40 bg-rose-950/30 p-3 text-xs text-rose-200 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-400 flex-shrink-0 mt-0.5" />
+                  <span>{modalError}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-800/80">
+                <button
+                  type="button"
+                  onClick={closeNewProductModal}
+                  disabled={isSavingModal}
+                  className="px-4 py-2 rounded-xl text-xs font-medium text-slate-300 bg-slate-800 hover:bg-slate-700 border border-slate-700 transition disabled:opacity-50"
+                >
+                  Cancelar
+                </button>
+
+                <button
+                  type="submit"
+                  disabled={isSavingModal}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-emerald-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 border border-emerald-400/50 shadow-lg shadow-emerald-950/40 transition disabled:opacity-60 disabled:cursor-not-allowed"
+                >
+                  {isSavingModal ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Guardando...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Guardar</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Notificación sutil de confirmación o error */}
       {toast && (

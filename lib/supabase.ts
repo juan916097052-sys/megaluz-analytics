@@ -604,4 +604,138 @@ export async function updatePresentacionPredeterminada(
   }
 }
 
+/**
+ * Cambia a 'INACTIVO' una presentación específica por su id en 'presentaciones_inventario'.
+ */
+export async function deactivatePresentacionById(
+  selectedId: number
+): Promise<{ success: boolean; error: string | null }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { success: true, error: null };
+  }
+
+  try {
+    const { error } = await supabase
+      .from('presentaciones_inventario')
+      .update({ ESTADO: 'INACTIVO' } as never)
+      .eq('id', selectedId);
+
+    if (error) {
+      console.error('Error al desactivar presentación:', error.message);
+      return { success: false, error: error.message };
+    }
+
+    return { success: true, error: null };
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : 'Error al desactivar presentación';
+    console.error('Error inesperado al desactivar presentación:', err);
+    return { success: false, error: errorMsg };
+  }
+}
+
+export interface CreatePresentacionInput {
+  ITEM: string;
+  MEDIDA: string | null;
+  UNIDADES_POR_CAJA_PAQUETE: number;
+  ESTADO: PresentacionEstado;
+}
+
+/**
+ * Inserta una nueva presentación (o un nuevo producto con su presentación) en 'presentaciones_inventario'.
+ * Si ESTADO === 'PREDETERMINADO', actualiza primero a 'INACTIVO' todas las filas existentes
+ * con ese mismo ITEM y MEDIDA para mantener consistencia.
+ */
+export async function createPresentacionInventario(
+  input: CreatePresentacionInput
+): Promise<{
+  data: PresentacionInventario | null;
+  error: string | null;
+}> {
+  const normalizedItem = input.ITEM.trim().toUpperCase();
+  const normalizedMedida = input.MEDIDA;
+  const units = Math.trunc(input.UNIDADES_POR_CAJA_PAQUETE);
+
+  if (!normalizedItem) {
+    return { data: null, error: 'El nombre del producto (ITEM) es obligatorio.' };
+  }
+
+  if (!Number.isInteger(units) || units <= 0) {
+    return {
+      data: null,
+      error: 'Las unidades por caja/paquete deben ser un número entero mayor a 0.',
+    };
+  }
+
+  if (!isSupabaseConfigured || !supabase) {
+    const mockRow: PresentacionInventario = {
+      id: Date.now(),
+      ITEM: normalizedItem,
+      MEDIDA: normalizedMedida,
+      UNIDADES_POR_CAJA_PAQUETE: units,
+      ESTADO: input.ESTADO,
+    };
+    return { data: mockRow, error: null };
+  }
+
+  try {
+    // Si la nueva presentación será PREDETERMINADO, desactivar las demás del mismo ITEM + MEDIDA
+    if (input.ESTADO === 'PREDETERMINADO') {
+      let deactivateQuery = supabase
+        .from('presentaciones_inventario')
+        .update({ ESTADO: 'INACTIVO' } as never)
+        .eq('ITEM', normalizedItem);
+
+      if (normalizedMedida === null) {
+        deactivateQuery = deactivateQuery.is('MEDIDA', null);
+      } else {
+        deactivateQuery = deactivateQuery.eq('MEDIDA', normalizedMedida);
+      }
+
+      const { error: deactivateError } = await deactivateQuery;
+
+      if (deactivateError) {
+        console.error(
+          'Error al desactivar presentaciones previas antes de insertar:',
+          deactivateError.message
+        );
+        return { data: null, error: deactivateError.message };
+      }
+    }
+
+    const { data, error } = await supabase
+      .from('presentaciones_inventario')
+      .insert({
+        ITEM: normalizedItem,
+        MEDIDA: normalizedMedida,
+        UNIDADES_POR_CAJA_PAQUETE: units,
+        ESTADO: input.ESTADO,
+      } as never)
+      .select('id, ITEM, MEDIDA, UNIDADES_POR_CAJA_PAQUETE, ESTADO')
+      .single();
+
+    if (error) {
+      console.error('Error al insertar en presentaciones_inventario:', error.message);
+      return { data: null, error: error.message };
+    }
+
+    const row = data as Record<string, unknown>;
+    const created: PresentacionInventario = {
+      id: Number(row.id ?? 0),
+      ITEM: String(row.ITEM ?? normalizedItem),
+      MEDIDA: row.MEDIDA === null || row.MEDIDA === undefined ? null : String(row.MEDIDA),
+      UNIDADES_POR_CAJA_PAQUETE: Number(row.UNIDADES_POR_CAJA_PAQUETE ?? units),
+      ESTADO: (String(row.ESTADO ?? input.ESTADO).trim().toUpperCase() === 'PREDETERMINADO'
+        ? 'PREDETERMINADO'
+        : 'INACTIVO') as PresentacionEstado,
+    };
+
+    return { data: created, error: null };
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : 'Error al guardar presentación';
+    console.error('Error inesperado al insertar en presentaciones_inventario:', err);
+    return { data: null, error: errorMsg };
+  }
+}
+
+
 
