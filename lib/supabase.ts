@@ -216,3 +216,168 @@ export async function getVentasConsolidadas(): Promise<{
     };
   }
 }
+
+export interface MatchingImportacion {
+  nombre_nuevo: string;
+  item_venta: string;
+  cantidad_de_unidades_vendidas: number;
+  presentacion_unidades: number;
+  paquetes_enteros: number;
+  unidades_sueltas: number;
+  resumen_presentacion: string;
+}
+
+// Datos de demostración para 'matching_importaciones' cuando Supabase no está configurado
+export const MOCK_MATCHING_IMPORTACIONES: MatchingImportacion[] = [
+  {
+    nombre_nuevo: "Tubo LED Vidrio T8 18W 120cm Luz Fría G13",
+    item_venta: "TUBO LED T8 18W 1.2M 6500K VIDRIO",
+    cantidad_de_unidades_vendidas: 12500,
+    presentacion_unidades: 25,
+    paquetes_enteros: 500,
+    unidades_sueltas: 0,
+    resumen_presentacion: "500 cajas enteras",
+  },
+  {
+    nombre_nuevo: "Panel LED 60x60 Embutir 48W Luz Fría",
+    item_venta: "PANEL LED 60X60 48W 6500K EMBUTIR",
+    cantidad_de_unidades_vendidas: 2800,
+    presentacion_unidades: 10,
+    paquetes_enteros: 280,
+    unidades_sueltas: 0,
+    resumen_presentacion: "280 cajas enteras",
+  },
+  {
+    nombre_nuevo: "Downlight LED Redondo Adosar 18W Blanco",
+    item_venta: "DOWNLIGHT LED 18W ADOSAR REDONDO",
+    cantidad_de_unidades_vendidas: 3912,
+    presentacion_unidades: 20,
+    paquetes_enteros: 195,
+    unidades_sueltas: 12,
+    resumen_presentacion: "195 cajas + 12 sueltas",
+  },
+  {
+    nombre_nuevo: "Reflector LED Industrial Megaluz 200W IP66 6500K",
+    item_venta: "REFLECTOR LED 200W IP66 MEGALUZ",
+    cantidad_de_unidades_vendidas: 1453,
+    presentacion_unidades: 10,
+    paquetes_enteros: 145,
+    unidades_sueltas: 3,
+    resumen_presentacion: "145 cajas + 3 sueltas",
+  },
+  {
+    nombre_nuevo: "Reflector LED Slim 50W Negro IP65",
+    item_venta: "REFLECTOR SLIM 50W IP65 NEGRO",
+    cantidad_de_unidades_vendidas: 2408,
+    presentacion_unidades: 20,
+    paquetes_enteros: 120,
+    unidades_sueltas: 8,
+    resumen_presentacion: "120 cajas + 8 sueltas",
+  },
+  {
+    nombre_nuevo: "Campana Industrial UFO LED 150W Highbay",
+    item_venta: "CAMPANA UFO LED 150W HIGHBAY",
+    cantidad_de_unidades_vendidas: 822,
+    presentacion_unidades: 8,
+    paquetes_enteros: 102,
+    unidades_sueltas: 6,
+    resumen_presentacion: "102 cajas + 6 sueltas",
+  },
+  {
+    nombre_nuevo: "Luz de Emergencia 2 Faros Orientables 4W",
+    item_venta: "LUZ EMERGENCIA 2 FAROS 4W RECARGABLE",
+    cantidad_de_unidades_vendidas: 1854,
+    presentacion_unidades: 20,
+    paquetes_enteros: 92,
+    unidades_sueltas: 14,
+    resumen_presentacion: "92 cajas + 14 sueltas",
+  },
+  {
+    nombre_nuevo: "Luminaria Solar Todo en Uno 100W con Sensor",
+    item_venta: "LUMINARIA SOLAR 100W ALL IN ONE",
+    cantidad_de_unidades_vendidas: 14,
+    presentacion_unidades: 20,
+    paquetes_enteros: 0,
+    unidades_sueltas: 14,
+    resumen_presentacion: "14 unidades sueltas",
+  },
+  {
+    nombre_nuevo: "Sensor Fotocélula Electrónico 10A 220V",
+    item_venta: "FOTOCELULA 10A 220V EXTERIOR",
+    cantidad_de_unidades_vendidas: 9,
+    presentacion_unidades: 50,
+    paquetes_enteros: 0,
+    unidades_sueltas: 9,
+    resumen_presentacion: "9 unidades sueltas",
+  },
+];
+
+/**
+ * Extrae los registros de la tabla 'matching_importaciones' en Supabase,
+ * ordenados por paquetes_enteros descendente y unidades_sueltas descendente.
+ */
+export async function getMatchingImportaciones(): Promise<{
+  data: MatchingImportacion[];
+  isMock: boolean;
+  error: string | null;
+}> {
+  if (!isSupabaseConfigured || !supabase) {
+    return {
+      data: MOCK_MATCHING_IMPORTACIONES,
+      isMock: true,
+      error: null,
+    };
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('matching_importaciones')
+      .select(
+        'nombre_nuevo, item_venta, cantidad_de_unidades_vendidas, presentacion_unidades, paquetes_enteros, unidades_sueltas, resumen_presentacion'
+      )
+      .order('paquetes_enteros', { ascending: false })
+      .order('unidades_sueltas', { ascending: false });
+
+    if (error) {
+      console.warn('Aviso al consultar Supabase (matching_importaciones):', error.message);
+      return {
+        data: [],
+        isMock: false,
+        error: error.message,
+      };
+    }
+
+    if (!data || data.length === 0) {
+      return {
+        data: [],
+        isMock: false,
+        error: null,
+      };
+    }
+
+    const parsedData: MatchingImportacion[] = data.map((item: Record<string, unknown>) => ({
+      nombre_nuevo: String(item.nombre_nuevo ?? ''),
+      item_venta: String(item.item_venta ?? ''),
+      cantidad_de_unidades_vendidas: Number(item.cantidad_de_unidades_vendidas ?? 0),
+      presentacion_unidades: Number(item.presentacion_unidades ?? 0),
+      paquetes_enteros: Number(item.paquetes_enteros ?? 0),
+      unidades_sueltas: Number(item.unidades_sueltas ?? 0),
+      resumen_presentacion: String(item.resumen_presentacion ?? ''),
+    }));
+
+    return {
+      data: parsedData,
+      isMock: false,
+      error: null,
+    };
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : 'Error de conexión';
+    console.error('Error inesperado al consultar matching_importaciones:', err);
+    return {
+      data: [],
+      isMock: false,
+      error: errorMsg,
+    };
+  }
+}
+

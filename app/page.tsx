@@ -1,30 +1,46 @@
 'use client';
 
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
-import { getVentasConsolidadas, VentaConsolidada } from '@/lib/supabase';
+import {
+  getVentasConsolidadas,
+  getMatchingImportaciones,
+  VentaConsolidada,
+  MatchingImportacion,
+} from '@/lib/supabase';
 import { Header } from '@/components/Header';
 import { OriginFilter, FilterOption } from '@/components/OriginFilter';
 import { KpiCards } from '@/components/KpiCards';
 import { TopProductsChart } from '@/components/TopProductsChart';
 import { ProductSummaryTable } from '@/components/ProductSummaryTable';
+import { ReplenishmentTable } from '@/components/ReplenishmentTable';
 import { CredentialsNotice } from '@/components/CredentialsNotice';
-import { Zap } from 'lucide-react';
+import { Zap, LayoutDashboard, Boxes } from 'lucide-react';
+
+type DashboardTab = 'OVERVIEW' | 'REPLENISHMENT';
 
 export default function DashboardPage() {
+  const [activeTab, setActiveTab] = useState<DashboardTab>('OVERVIEW');
   const [rawData, setRawData] = useState<VentaConsolidada[]>([]);
+  const [matchingData, setMatchingData] = useState<MatchingImportacion[]>([]);
   const [selectedFilter, setSelectedFilter] = useState<FilterOption>('ALL');
   const [isMock, setIsMock] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [matchingError, setMatchingError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
-  // Consulta a Supabase (o fallback con mock data) para refrescos posteriores
+  // Consulta a Supabase (dashboard_ventas_consolidadas y matching_importaciones) para refrescos
   const fetchData = useCallback(async () => {
     setIsLoading(true);
     try {
-      const response = await getVentasConsolidadas();
-      setRawData(response.data);
-      setIsMock(response.isMock);
-      setError(response.error);
+      const [ventasResponse, matchingResponse] = await Promise.all([
+        getVentasConsolidadas(),
+        getMatchingImportaciones(),
+      ]);
+      setRawData(ventasResponse.data);
+      setIsMock(ventasResponse.isMock);
+      setError(ventasResponse.error);
+      setMatchingData(matchingResponse.data);
+      setMatchingError(matchingResponse.error);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Error al obtener los datos consolidados');
     } finally {
@@ -35,12 +51,14 @@ export default function DashboardPage() {
   // Carga inicial asíncrona segura sin setState síncrono en el cuerpo del efecto
   useEffect(() => {
     let isMounted = true;
-    getVentasConsolidadas()
-      .then((response) => {
+    Promise.all([getVentasConsolidadas(), getMatchingImportaciones()])
+      .then(([ventasResponse, matchingResponse]) => {
         if (isMounted) {
-          setRawData(response.data);
-          setIsMock(response.isMock);
-          setError(response.error);
+          setRawData(ventasResponse.data);
+          setIsMock(ventasResponse.isMock);
+          setError(ventasResponse.error);
+          setMatchingData(matchingResponse.data);
+          setMatchingError(matchingResponse.error);
           setIsLoading(false);
         }
       })
@@ -83,10 +101,12 @@ export default function DashboardPage() {
   // Limpieza total de estados tras vaciar las tablas
   const handleResetSuccess = useCallback(async () => {
     setRawData([]);
+    setMatchingData([]);
     try {
       await fetchData();
     } catch {
       setRawData([]);
+      setMatchingData([]);
     }
   }, [fetchData]);
 
@@ -104,34 +124,100 @@ export default function DashboardPage() {
         {/* Banner informativo de Supabase y Modo Demostración */}
         <CredentialsNotice isMock={isMock} error={error} />
 
-        {/* Filtro Global Interactivo, Zona de Carga Directa y Limpieza Total */}
-        <OriginFilter
-          currentFilter={selectedFilter}
-          onFilterChange={setSelectedFilter}
-          counts={counts}
-          onUploadSuccess={fetchData}
-          onResetSuccess={handleResetSuccess}
-        />
+        {/* Navegación principal por pestañas */}
+        <div className="flex flex-wrap items-center gap-2 border-b border-slate-800/90 pb-3">
+          <button
+            type="button"
+            onClick={() => setActiveTab('OVERVIEW')}
+            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-all duration-200 border ${
+              activeTab === 'OVERVIEW'
+                ? 'bg-blue-600/20 text-white border-blue-500/50 shadow-lg shadow-blue-950/50'
+                : 'bg-slate-900/60 text-slate-400 border-slate-800 hover:text-slate-200 hover:bg-slate-800/70'
+            }`}
+          >
+            <LayoutDashboard
+              className={`w-4 h-4 ${
+                activeTab === 'OVERVIEW' ? 'text-blue-400' : 'text-slate-400'
+              }`}
+            />
+            <span>Panorama General</span>
+            <span
+              className={`text-[11px] px-2 py-0.5 rounded-full font-mono ${
+                activeTab === 'OVERVIEW'
+                  ? 'bg-blue-500/25 text-blue-200'
+                  : 'bg-slate-800 text-slate-400'
+              }`}
+            >
+              {rawData.length}
+            </span>
+          </button>
 
-        {/* Fila de KPIs reactivos al filtro */}
-        <KpiCards
-          data={filteredData}
-          isLoading={isLoading}
-          filterLabel={filterLabel}
-        />
+          <button
+            type="button"
+            onClick={() => setActiveTab('REPLENISHMENT')}
+            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-all duration-200 border ${
+              activeTab === 'REPLENISHMENT'
+                ? 'bg-cyan-600/20 text-white border-cyan-500/50 shadow-lg shadow-cyan-950/50'
+                : 'bg-slate-900/60 text-slate-400 border-slate-800 hover:text-slate-200 hover:bg-slate-800/70'
+            }`}
+          >
+            <Boxes
+              className={`w-4 h-4 ${
+                activeTab === 'REPLENISHMENT' ? 'text-cyan-400' : 'text-slate-400'
+              }`}
+            />
+            <span>Reposición de Cajas / Paquetes</span>
+            <span
+              className={`text-[11px] px-2 py-0.5 rounded-full font-mono ${
+                activeTab === 'REPLENISHMENT'
+                  ? 'bg-cyan-500/25 text-cyan-200'
+                  : 'bg-slate-800 text-slate-400'
+              }`}
+            >
+              {matchingData.length}
+            </span>
+          </button>
+        </div>
 
-        {/* Gráfico Principal: Top 10 reactivo con eje Y = producto_unificado */}
-        <TopProductsChart
-          data={filteredData}
-          isLoading={isLoading}
-          filterLabel={filterLabel}
-        />
+        {activeTab === 'OVERVIEW' ? (
+          <>
+            {/* Filtro Global Interactivo, Zona de Carga Directa y Limpieza Total */}
+            <OriginFilter
+              currentFilter={selectedFilter}
+              onFilterChange={setSelectedFilter}
+              counts={counts}
+              onUploadSuccess={fetchData}
+              onResetSuccess={handleResetSuccess}
+            />
 
-        {/* Tabla de Resumen reactiva con columna de Origen */}
-        <ProductSummaryTable
-          data={filteredData}
-          isLoading={isLoading}
-        />
+            {/* Fila de KPIs reactivos al filtro */}
+            <KpiCards
+              data={filteredData}
+              isLoading={isLoading}
+              filterLabel={filterLabel}
+            />
+
+            {/* Gráfico Principal: Top 10 reactivo con eje Y = producto_unificado */}
+            <TopProductsChart
+              data={filteredData}
+              isLoading={isLoading}
+              filterLabel={filterLabel}
+            />
+
+            {/* Tabla de Resumen reactiva con columna de Origen */}
+            <ProductSummaryTable
+              data={filteredData}
+              isLoading={isLoading}
+            />
+          </>
+        ) : (
+          /* Pestaña Reposición de Cajas / Paquetes conectada a matching_importaciones */
+          <ReplenishmentTable
+            data={matchingData}
+            isLoading={isLoading}
+            error={matchingError}
+          />
+        )}
       </main>
 
       {/* Pie de Página Corporativo */}
@@ -143,7 +229,7 @@ export default function DashboardPage() {
             <span>— Inteligencia de Negocios y Analítica Comercial</span>
           </div>
           <p className="text-[11px] text-slate-500">
-            Vista: dashboard_ventas_consolidadas • Next.js App Router • Tailwind CSS • Supabase
+            Vistas: dashboard_ventas_consolidadas &amp; matching_importaciones • Next.js App Router • Supabase
           </p>
         </div>
       </footer>
